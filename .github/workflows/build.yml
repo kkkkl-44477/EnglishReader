@@ -1,0 +1,23 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build EnglishReader.exe
+        shell: powershell
+        run: .\build.ps1 -Clean
+      - name: Build test helpers
+        shell: powershell
+        run: .\tests\build-tests.ps1
+      - name: Check build outputs exist
+        shell: powershell
+        run: |
+          foreach ($f in 'EnglishReader.exe', 'tests\Runner.exe', 'tests\SettingsPreview.exe', 'tests\UiFixture.exe') {
+            if (-not (Test-Path -LiteralPath $f)) { throw "Missing build output: $f" }
+          }
