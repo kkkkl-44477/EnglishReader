@@ -223,6 +223,11 @@ namespace EnglishReader
         private void OnAutoCandidate(Point point)
         {
             if (_disposed || _exiting || !_config.AutoSpeak) return;
+            if (ScreenshotToolGuard.IsScreenshotActive())
+            {
+                Logger.Info("Auto capture ignored: screenshot tool active");
+                return;
+            }
             if (_popup.Visible && _popup.Bounds.Contains(point)) return;
             if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Bounds.Contains(point)) return;
             _pendingMousePoint = point;
@@ -234,6 +239,11 @@ namespace EnglishReader
         {
             _debounceTimer.Stop();
             if (_disposed || _exiting || !_config.AutoSpeak) return;
+            if (ScreenshotToolGuard.IsScreenshotActive())
+            {
+                Logger.Info("Auto capture skipped after debounce: screenshot tool active");
+                return;
+            }
             TriggerCapture(_pendingMousePoint, true);
         }
 
@@ -241,10 +251,15 @@ namespace EnglishReader
         {
             if (_disposed || _exiting) return;
             if (automatic && !_config.AutoSpeak) return;
+            if (automatic && ScreenshotToolGuard.IsScreenshotActive())
+            {
+                Logger.Info("Selection capture skipped: screenshot tool active");
+                return;
+            }
             if (_capturing) return;
             _capturing = true;
             Logger.Info("Selection capture started. automatic=" + automatic);
-            CaptureService.CaptureAsync(delegate(CaptureOutcome outcome)
+            CaptureService.CaptureAsync(automatic, delegate(CaptureOutcome outcome)
             {
                 PostUi(delegate
                 {
@@ -318,9 +333,26 @@ namespace EnglishReader
             }
             if (automatic)
             {
-                // Automatic mouse capture handles exactly one word and nothing else.
-                if (selection.Kind != SelectionKind.Word) return;
-                ReadWord(selection, anchor, true);
+                // Automatic mouse capture handles a single word or a normal-length sentence.
+                if (selection.Kind == SelectionKind.Word)
+                {
+                    ReadWord(selection, anchor, true);
+                    return;
+                }
+                if (selection.Kind == SelectionKind.Sentence)
+                {
+                    if (TextRules.CanAutoRead(selection))
+                    {
+                        ReadSentence(selection, anchor);
+                    }
+                    else
+                    {
+                        // Do not start a long TTS/translation job by accident; the selection is kept.
+                        Logger.Info("Automatic sentence selection skipped; too long. length=" + selection.Display.Length);
+                        ShowNotice("选中内容较长", "已保留选区。按 " + _registeredSpec.Canonical + " 可朗读并翻译全文。", anchor, 2600);
+                    }
+                    return;
+                }
                 return;
             }
             // Manual hotkey or the clipboard item: no word or character limit.

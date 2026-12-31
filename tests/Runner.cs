@@ -41,12 +41,18 @@ namespace EnglishReaderTests
         private static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
+            if (args.Length > 0 && args[0] == "--screenshot-active")
+            {
+                Console.WriteLine("screenshot-active=" + (ScreenshotToolGuard.IsScreenshotActive() ? "true" : "false"));
+                return 0;
+            }
             string temp = Path.Combine(Path.GetTempPath(), "EnglishReaderTests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             Logger.Initialize(Path.Combine(temp, "logs"));
             try
             {
                 TestRules();
+                TestCaptureGuards();
                 TestStores(Path.Combine(temp, "stores"));
                 TestOnline();
                 TestSpeech();
@@ -103,9 +109,37 @@ namespace EnglishReaderTests
             SelectionInfo longInfo = TextRules.ClassifySelection(rawLong.Trim());
             Equal(SelectionKind.Sentence, longInfo.Kind, "long selection classified as sentence");
             Check(longInfo.Display.Length > 8000, "long selection preserved without truncation");
+            Check(TextRules.CanAutoRead(TextRules.ClassifySelection("hello")), "auto reads a single word");
+            Check(TextRules.CanAutoRead(TextRules.ClassifySelection("Hello, world! This is a test.")), "auto reads a normal sentence");
+            string limitSentence = new string('a', TextRules.AutomaticSentenceMaxChars);
+            Check(TextRules.CanAutoRead(TextRules.ClassifySelection(limitSentence)), "auto reads a sentence at the length limit");
+            Check(!TextRules.CanAutoRead(TextRules.ClassifySelection(limitSentence + "b")), "auto leaves an overly long sentence to the hotkey");
+            Check(!TextRules.CanAutoRead(TextRules.ClassifySelection("你好，世界。")), "auto never reads invalid text");
+            Check(!TextRules.CanAutoRead(longInfo), "auto skips the long selection used for hotkey reading");
             Equal("Hello world again", TextRules.NormalizeWhitespace("  Hello\r\n\tworld   again  "), "normalize whitespace");
             Equal("'hello'", TextRules.WordCacheKey("  'Hello' "), "word key preserves interior apostrophe lowercases");
             Equal("Hello world", TextRules.TranslationCacheKey(" Hello\n world "), "translation key normalizes");
+        }
+
+        private static void TestCaptureGuards()
+        {
+            Check(ScreenshotToolGuard.IsScreenshotProcessName("SnippingTool"), "screenshot guard recognizes SnippingTool");
+            Check(ScreenshotToolGuard.IsScreenshotProcessName("snippingtool.exe"), "screenshot guard recognizes SnippingTool.exe");
+            Check(ScreenshotToolGuard.IsScreenshotProcessName("ScreenClippingHost"), "screenshot guard recognizes ScreenClippingHost");
+            Check(ScreenshotToolGuard.IsScreenshotProcessName("ScreenSketch"), "screenshot guard recognizes ScreenSketch");
+            Check(!ScreenshotToolGuard.IsScreenshotProcessName("notepad"), "screenshot guard ignores notepad");
+            Check(!ScreenshotToolGuard.IsScreenshotProcessName("WeChat"), "screenshot guard ignores general apps");
+            Check(!ScreenshotToolGuard.IsScreenshotProcessName(""), "screenshot guard ignores empty process name");
+            Check(ScreenshotToolGuard.IsScreenshotWindowClass("SnipOverlayRootWindow"), "screenshot guard recognizes snip overlay window class");
+            Check(!ScreenshotToolGuard.IsScreenshotWindowClass("Chrome_WidgetWin_1"), "screenshot guard ignores browser window class");
+
+            Check(ClipboardGuard.IsImageFormatName("PNG"), "clipboard guard recognizes PNG format");
+            Check(ClipboardGuard.IsImageFormatName("DeviceIndependentBitmap"), "clipboard guard recognizes DIB format");
+            Check(ClipboardGuard.IsImageFormatName("Bitmap"), "clipboard guard recognizes Bitmap format");
+            Check(ClipboardGuard.IsImageFormatName("image/jpeg"), "clipboard guard recognizes JPEG MIME format");
+            Check(!ClipboardGuard.IsImageFormatName("UnicodeText"), "clipboard guard ignores Unicode text");
+            Check(!ClipboardGuard.IsImageFormatName("HTML Format"), "clipboard guard ignores HTML text");
+            Check(!ClipboardGuard.IsImageFormatName(null), "clipboard guard ignores null format");
         }
 
         private static void TestStores(string dir)

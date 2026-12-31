@@ -213,6 +213,35 @@ namespace EnglishReader
             }
         }
 
+        // Restores the old clipboard only when it still belongs to the clipboard state
+        // created by our own simulated Ctrl+C. If another app changed it (for example a
+        // screenshot tool writing an image), or the screenshot UI is active, keep the new
+        // clipboard content untouched.
+        public bool RestoreIfStillOwned(uint expectedSequence)
+        {
+            if (NativeMethods.GetClipboardSequenceNumber() != expectedSequence)
+            {
+                Logger.Info("Clipboard restore: skipped; clipboard changed by another app");
+                return false;
+            }
+            if (ScreenshotToolGuard.IsScreenshotActive())
+            {
+                Logger.Info("Clipboard restore: skipped; screenshot tool active");
+                return false;
+            }
+            if (ClipboardGuard.IsImagePresent())
+            {
+                Logger.Info("Clipboard restore: skipped; clipboard now contains an image");
+                return false;
+            }
+            if (NativeMethods.GetClipboardSequenceNumber() != expectedSequence)
+            {
+                Logger.Info("Clipboard restore: skipped; clipboard changed while checking");
+                return false;
+            }
+            return Restore();
+        }
+
         public void Dispose()
         {
             Reset();
@@ -221,14 +250,14 @@ namespace EnglishReader
 
     internal static class CaptureService
     {
-        public static void CaptureAsync(Action<CaptureOutcome> callback)
+        public static void CaptureAsync(bool automatic, Action<CaptureOutcome> callback)
         {
             Thread worker = new Thread(delegate()
             {
                 CaptureOutcome outcome;
                 try
                 {
-                    outcome = CaptureSelection();
+                    outcome = CaptureSelection(automatic);
                 }
                 catch (Exception ex)
                 {
@@ -287,8 +316,44 @@ namespace EnglishReader
             }
         }
 
-        private static CaptureOutcome CaptureSelection()
+        private static readonly int[] HotkeyModifierKeys = new int[]
         {
+            NativeMethods.VK_SHIFT, NativeMethods.VK_CONTROL, NativeMethods.VK_MENU,
+            NativeMethods.VK_LSHIFT, NativeMethods.VK_RSHIFT,
+            NativeMethods.VK_LCONTROL, NativeMethods.VK_RCONTROL,
+            NativeMethods.VK_LMENU, NativeMethods.VK_RMENU,
+            NativeMethods.VK_LWIN, NativeMethods.VK_RWIN
+        };
+
+        private static bool AnyHotkeyModifierDown()
+        {
+            for (int i = 0; i < HotkeyModifierKeys.Length; i++)
+            {
+                if ((NativeMethods.GetAsyncKeyState(HotkeyModifierKeys[i]) & 0x8000) != 0) return true;
+            }
+            return false;
+        }
+
+        // RegisterHotKey delivers WM_HOTKEY as soon as the main key goes down, while the
+        // user is usually still holding Ctrl/Alt/Shift. Sending Ctrl+C in that state
+        // produces a different chord (for example Ctrl+Alt+C), so wait until the modifiers
+        // are released before copying the selection.
+        private static void WaitForHotkeyModifiersReleased(int timeoutMs)
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+            while (AnyHotkeyModifierDown() && watch.ElapsedMilliseconds < timeoutMs)
+            {
+                Thread.Sleep(10);
+            }
+        }
+
+        private static CaptureOutcome CaptureSelection(bool automatic)
+        {
+            if (automatic && ScreenshotToolGuard.IsScreenshotActive())
+            {
+                Logger.Info("Capture: automatic capture skipped; screenshot tool active");
+                return Failure(CaptureFailure.Skipped, "截图工具正在使用，已跳过自动取词。");
+            }
             ClipboardSnapshot snapshot = new ClipboardSnapshot();
             if (!snapshot.Capture())
             {
@@ -298,43 +363,61 @@ namespace EnglishReader
             }
             try
             {
-                uint before = NativeMethods.GetClipboardSequenceNumber();
-                SendCtrlC();
-                uint after = before;
+                WaitForHotkeyModifiersReleased(700);
+                uint before = 0;
+                uint after = 0;
                 bool changed = false;
                 string captured = null;
-                Stopwatch watch = Stopwatch.StartNew();
-                while (watch.ElapsedMilliseconds < 900)
+                // A second attempt covers focus hand-off delays in the foreground app.
+                for (int attempt = 0; attempt < 2 && string.IsNullOrEmpty(captured); attempt++)
                 {
-                    uint sequence = NativeMethods.GetClipboardSequenceNumber();
-                    if (sequence != before)
+                    if (attempt > 0) Thread.Sleep(60);
+                    if (automatic && ScreenshotToolGuard.IsScreenshotActive())
                     {
-                        changed = true;
-                        after = sequence;
-                        string text = TryReadUnicodeText();
-                        if (!string.IsNullOrEmpty(text))
-                        {
-                            captured = text;
-                            break;
-                        }
+                        Logger.Info("Capture: automatic capture cancelled; screenshot tool active");
+                        return Failure(CaptureFailure.Skipped, "截图工具正在使用，已跳过自动取词。");
                     }
-                    Thread.Sleep(15);
-                }
-                if (!changed)
-                {
-                    Logger.Info("Capture: no clipboard change after Ctrl+C");
-                    return Failure(CaptureFailure.NoText, "没有读到选中文字，请先选中英文再试。");
+                    before = NativeMethods.GetClipboardSequenceNumber();
+                    SendCtrlC();
+                    after = before;
+                    changed = false;
+                    Stopwatch watch = Stopwatch.StartNew();
+                    int waitMs = attempt == 0 ? 800 : 500;
+                    while (watch.ElapsedMilliseconds < waitMs)
+                    {
+                        uint sequence = NativeMethods.GetClipboardSequenceNumber();
+                        if (sequence != before)
+                        {
+                            changed = true;
+                            after = sequence;
+                            string text = TryReadUnicodeText();
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                captured = text;
+                                break;
+                            }
+                        }
+                        Thread.Sleep(15);
+                    }
+                    if (changed) break;
                 }
                 if (string.IsNullOrEmpty(captured))
                 {
-                    Logger.Info("Capture: clipboard changed but contained no Unicode text");
-                    if (NativeMethods.GetClipboardSequenceNumber() == after) snapshot.Restore();
+                    if (!changed)
+                    {
+                        Logger.Info("Capture: no clipboard change after Ctrl+C");
+                        return Failure(CaptureFailure.NoText, "没有读到选中文字，请先选中英文再试。");
+                    }
+                    if (ClipboardGuard.IsImagePresent())
+                        Logger.Info("Capture: clipboard changed to an image; left untouched");
+                    else
+                        Logger.Info("Capture: clipboard changed but contained no Unicode text; left untouched (not restoring old clipboard)");
                     return Failure(CaptureFailure.NoText, "没有读到文本选区，请选择英文后再试。");
                 }
                 uint current = NativeMethods.GetClipboardSequenceNumber();
                 if (current == after)
                 {
-                    bool restored = snapshot.Restore();
+                    bool restored = snapshot.RestoreIfStillOwned(after);
                     Logger.Info("Capture: ok; chars=" + captured.Length.ToString() + "; clipboardRestored=" + (restored ? "true" : "false"));
                 }
                 else

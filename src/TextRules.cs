@@ -169,6 +169,25 @@ namespace EnglishReader
         }
 
         /// <summary>
+        /// Maximum length (in characters) of a sentence that automatic mouse selection
+        /// may read and translate. Longer passages stay available through the manual hotkey.
+        /// </summary>
+        public const int AutomaticSentenceMaxChars = 500;
+
+        /// <summary>
+        /// Decides whether a mouse-selected text is read automatically: any single word,
+        /// or a sentence up to AutomaticSentenceMaxChars. Invalid or empty text is never read.
+        /// </summary>
+        public static bool CanAutoRead(SelectionInfo selection)
+        {
+            if (selection == null) return false;
+            if (selection.Kind == SelectionKind.Word) return true;
+            if (selection.Kind == SelectionKind.Sentence && selection.Display != null &&
+                selection.Display.Length <= AutomaticSentenceMaxChars) return true;
+            return false;
+        }
+
+        /// <summary>
         /// Collapses all whitespace to single spaces and trims. Used for TTS and network queries.
         /// </summary>
         public static string NormalizeWhitespace(string text)

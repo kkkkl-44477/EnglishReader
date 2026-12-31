@@ -150,6 +150,7 @@ namespace EnglishReader
         None,
         NoText,
         ClipboardBusy,
+        Skipped,
         Error
     }
 
